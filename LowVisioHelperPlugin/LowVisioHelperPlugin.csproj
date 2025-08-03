@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>LowVisioHelperPlugin</AssemblyName>
+    <RootNamespace>LowVisioHelperPlugin</RootNamespace>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="HearthDb">
+      <HintPath>..\..\..\..\AppData\Local\HearthstoneDeckTracker\app-1.46.2\HearthDb.dll</HintPath>
+    </Reference>
+    <Reference Include="HearthMirror">
+      <HintPath>..\..\..\..\AppData\Local\HearthstoneDeckTracker\app-1.46.2\HearthMirror.dll</HintPath>
+    </Reference>
+    <Reference Include="Hearthstone Deck Tracker">
+      <HintPath>..\Hearthstone Deck Tracker\bin\Debug\Hearthstone Deck Tracker.dll</HintPath>
+    </Reference>
+    <Reference Include="HearthstoneDeckTracker">
+      <HintPath>..\..\..\..\AppData\Local\HearthstoneDeckTracker\app-1.46.2\HearthstoneDeckTracker.exe</HintPath>
+    </Reference>
+    <Reference Include="HearthWatcher">
+      <HintPath>..\..\..\..\AppData\Local\HearthstoneDeckTracker\app-1.46.2\HearthWatcher.dll</HintPath>
+    </Reference>
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="WindowsBase" />
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Xaml" />
+  </ItemGroup>
+
+
+
+  <PropertyGroup>
+    <OutputPath>bin\Debug\</OutputPath>
+    <AppDesignerFolder>Properties</AppDesignerFolder>
+  </PropertyGroup>
+
+</Project> 
