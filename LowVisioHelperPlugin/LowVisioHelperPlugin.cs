@@ -1,173 +1,116 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Speech.Synthesis;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Threading;
-using Hearthstone_Deck_Tracker.Plugins;
 using Hearthstone_Deck_Tracker.API;
 using Hearthstone_Deck_Tracker.Controls;
+using Hearthstone_Deck_Tracker.Plugins;
 using Hearthstone_Deck_Tracker.Windows;
-using Hearthstone_Deck_Tracker.Stats;
-using System.Linq;
+using HearthDb.Enums;
 
 namespace LowVisioHelperPlugin
 {
- 
     public class LowVisioHelperPlugin : IPlugin
     {
-        private bool _isEnabled = true;
+        // Atalho global: funciona com o Hearthstone em foco.
+        private const int HotkeyId = 0x4C56;
+        private const uint VkF8 = 0x77;
+        private const uint ModNoRepeat = 0x4000;
+        private const int WmHotkey = 0x0312;
+
+        private const double CardScale = 1.8;
+        private const double CircleSpacing = 42;
+        private const double CircleWidth = 36;
+
+        [DllImport("user32.dll")]
+        private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint modifiers, uint key);
+
+        [DllImport("user32.dll")]
+        private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+        // Os elementos da tela são criados uma vez e reaproveitados.
+        private readonly List<TextBlock> _circleTexts = new List<TextBlock>();
+        private readonly List<Border> _circles = new List<Border>();
+        private readonly List<CardSlot> _cardSlots = new List<CardSlot>();
+        private StackPanel _cardRow;
+        private Border _cardPanel;
+
         private MenuItem _menuItem;
-        private List<Border> _infoCircles = new List<Border>();
-        private Point _customOffset = new Point(0, 0);
-    
+        private HwndSource _hotkeyWindow;
+        private SpeechSynthesizer _voice;
 
         public string Name => "Low Vision Helper";
-        public string Description => "Helps people with low vision and low visual acuity see core things in the game.";
-        public string ButtonText => "do nothing.";
+        public string Description => "Helps people with low vision and low visual acuity see core things in the game. F8 reads the opponent's health and deck size aloud.";
+        public string ButtonText => "Testar voz (F8)";
         public string Author => "vRestrita";
-        public Version Version => new Version(1, 0, 0);
+        public Version Version => new Version(1, 1, 0);
 
         public MenuItem MenuItem => _menuItem;
-        
+
+        private class CardSlot
+        {
+            public StackPanel Root;
+            public CardMarker Marker;
+        }
+
         public void OnLoad()
         {
-            _clonedCardMarkers = new List<CardMarker>();
-     
-            _menuItem = new MenuItem();
-            GameEvents.OnOpponentDraw.Add(OnUpdate);
-            GameEvents.OnInMenu.Add(HideCircles);
-            
-           
-      
-           
-            
+            _menuItem = new MenuItem { Header = "Low Vision Helper: ler oponente (F8)" };
+            _menuItem.Click += OnMenuClick;
+
+            CreateVoice();
+            CreateCircles();
+            CreateCardPanel();
+            RegisterSpeakHotkey();
         }
-
-        private void UpdateCircles()
-        {
-
-            if (_infoCircles == null) return;
-
-            if (Core.Game == null || Core.Game.Player == null || Core.Game.Opponent == null || Core.OverlayWindow == null)
-                return;
-
-            var player = Core.Game.Player;
-            var opp = Core.Game.Opponent;
-
-            var hero = opp.Board?.FirstOrDefault(x => x?.IsHero == true);
-            if (hero == null)
-                return;
-
-            try
-            {
-                // Remove existing
-                foreach (var circle in _infoCircles)
-                    Core.OverlayCanvas.Children.Remove(circle);
-                _infoCircles.Clear();
-
-             
-                var fullHealth = hero.Health + hero.GetTag(HearthDb.Enums.GameTag.ARMOR);
-
-
-                var infoList = new List<(string Text, Brush Color)>
-                {
-               
-                                    // Opponent mana
-                    (opp.DeckCount.ToString(), Brushes.Gold),                       // Opponent deck
-                    (player.DeckCount.ToString(), Brushes.Gold),                    // Player deck
-                    ((fullHealth).ToString(), Brushes.Red)   // Opponent HP + Armor
-            };
-
-                double spacing = 42;
-                double circleWidth = 36;
-
-                double totalWidth = infoList.Count * circleWidth + (infoList.Count - 1) * (spacing - circleWidth);
-                double startX = (Core.OverlayWindow.Width - totalWidth) / 2;
-                double baseY = Core.OverlayWindow.Height - 500; // Distance from bottom
-
-                for (int i = 0; i < infoList.Count; i++)
-                {
-                    var (text, color) = infoList[i];
-                    var circle = CreateInfoCircle(text, color);
-
-                    if (circle == null) return;
-
-                    _infoCircles.Add(circle);
-                    Core.OverlayCanvas.Children.Add(circle);
-
-                    double x = startX + i * spacing;
-                    Canvas.SetLeft(circle, x);
-                    Canvas.SetTop(circle, baseY);
-                }
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"[LowVisioHelperPlugin] UpdateCircles error: {ex.Message}");
-            }
-
-
-        }
-
-
 
         public void OnUnload()
         {
-           
-        }
+            if (_menuItem != null)
+                _menuItem.Click -= OnMenuClick;
 
-
-
-        private void HideCircles()
-        {
-            foreach (Border circle in _infoCircles) {
-                circle.Visibility = Visibility.Hidden;
-
+            if (_hotkeyWindow != null)
+            {
+                UnregisterHotKey(_hotkeyWindow.Handle, HotkeyId);
+                _hotkeyWindow.RemoveHook(HotkeyHook);
+                _hotkeyWindow.Dispose();
+                _hotkeyWindow = null;
             }
-        }
-     
 
+            _voice?.Dispose();
+            _voice = null;
+
+            foreach (var circle in _circles)
+                Core.OverlayCanvas.Children.Remove(circle);
+            _circles.Clear();
+            _circleTexts.Clear();
+
+            if (_cardPanel != null)
+                Core.OverlayCanvas.Children.Remove(_cardPanel);
+            _cardSlots.Clear();
+            _cardRow = null;
+            _cardPanel = null;
+        }
+
+        // O HDT chama este método várias vezes por segundo: aqui só se atualiza, nunca se cria do zero.
         public void OnUpdate()
-        {
-            UpdateOurCardMarks();
-            UpdateCircles();
-        }
-
-        private List<CardMarker> _clonedCardMarkers;
-
-        private void UpdateOurCardMarks()
         {
             try
             {
-                var overlay = Core.OverlayWindow;
-                if (overlay == null) return;
-
-                var originalCardMarks = GetCardMarks(overlay);
-                if (originalCardMarks == null || originalCardMarks.Count == 0) return;
-
-            
-              
-                    foreach (var existing in _clonedCardMarkers)
-                        Core.OverlayCanvas.Children.Remove(existing); // Remove old ones
-
-                    _clonedCardMarkers.Clear();
-
-                    foreach (var cardMark in originalCardMarks)
-                    {
-                        var clone = CloneCardMark(cardMark);
-                        _clonedCardMarkers.Add(clone);
-                        Core.OverlayCanvas.Children.Add(clone);
-                    }
-                
-
-                var positions = CalculatePositions(overlay.Width, overlay.Height, _clonedCardMarkers.Count);
-
-                for (int i = 0; i < _clonedCardMarkers.Count && i < positions.Count; i++)
+                if (Core.Game == null || Core.Game.IsInMenu || Core.OverlayWindow == null)
                 {
-                    
-                    Canvas.SetLeft(_clonedCardMarkers[i], positions[i].X);
-                    Canvas.SetTop(_clonedCardMarkers[i], positions[i].Y * 0.7);
+                    HideAll();
+                    return;
                 }
+
+                UpdateCardPanel();
+                UpdateCircles();
             }
             catch (Exception ex)
             {
@@ -175,99 +118,245 @@ namespace LowVisioHelperPlugin
             }
         }
 
-     
-
-     
-
-        private List<Point> CalculatePositions(double overlayWidth, double overlayHeight, int cardMarkCount)
+        public void OnButtonPress()
         {
-            var positions = new List<Point>();
-            double cardMarkWidth = 36;
-            double cardMarkHeight = 34;
-            double spacing = 10;
-
-
-            // Horizontal line in center
-            double totalWidth = (cardMarkCount * cardMarkWidth) + ((cardMarkCount - 1) * spacing);
-             double startX = (overlayWidth / 2) - (totalWidth / 2);
-                    double centerY = overlayHeight / 2;
-                    
-                    for (int i = 0; i < cardMarkCount; i++)
-                    {
-                        double x = startX + (i * (cardMarkWidth + spacing));
-                        double y = centerY - (cardMarkHeight / 2);
-                        positions.Add(new Point(x, y));
-                    }
-
-            return positions;
+            SpeakOpponent();
         }
 
-        private List<CardMarker> GetCardMarks(OverlayWindow overlay)
+        private void OnMenuClick(object sender, RoutedEventArgs e) => SpeakOpponent();
+
+        // ---------- Fala ----------
+
+        private void CreateVoice()
         {
             try
             {
-                var cardMarksField = overlay.GetType().GetField("_cardMarks", 
-                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-                return cardMarksField?.GetValue(overlay) as List<CardMarker>;
-
-
-
+                _voice = new SpeechSynthesizer { Rate = 2 };
+                _voice.SetOutputToDefaultAudioDevice();
+                // Se não houver voz em português instalada, fica a voz padrão do Windows.
+                _voice.SelectVoiceByHints(VoiceGender.NotSet, VoiceAge.NotSet, 0, new CultureInfo("pt-BR"));
             }
-            catch
+            catch (Exception ex)
             {
-                return null;
+                System.Diagnostics.Debug.WriteLine($"[LowVisioHelperPlugin] Voice error: {ex.Message}");
             }
         }
 
-
-        private CardMarker CloneCardMark(CardMarker original)
+        private void RegisterSpeakHotkey()
         {
-            return new CardMarker
-            {
-                Visibility = original.Visibility,
-                Width = original.Width,
-                Height = original.Height,
-                Background = original.Background,
-                BorderBrush = original.BorderBrush,
-                BorderThickness = original.BorderThickness,
-                Opacity = original.Opacity,
-                Icon = original.Icon,
-                SourceCardBitmap = original.SourceCardBitmap,
-                CostReductionVisibility = original.CostReductionVisibility,
-                CostReduction = original.CostReduction,
-                ScaleTransform = original.ScaleTransform,
-                ZonePosition = original.ZonePosition,
-                CardAge = original.CardAge,
-                // Add other properties if needed
-            };
+            _hotkeyWindow = new HwndSource(new HwndSourceParameters("LowVisionHelperHotkey") { Width = 0, Height = 0, WindowStyle = 0 });
+            _hotkeyWindow.AddHook(HotkeyHook);
+
+            if (!RegisterHotKey(_hotkeyWindow.Handle, HotkeyId, ModNoRepeat, VkF8))
+                System.Diagnostics.Debug.WriteLine("[LowVisioHelperPlugin] F8 is already in use by another program.");
         }
 
-        private Border CreateInfoCircle(string text, Brush background)
+        private IntPtr HotkeyHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            return new Border
+            if (msg == WmHotkey && wParam.ToInt32() == HotkeyId)
             {
-                Width = 32,
-                Height = 32,
-                Background = background,
-                CornerRadius = new CornerRadius(14),
-                BorderBrush = Brushes.Black,
-                BorderThickness = new Thickness(1),
-                Child = new TextBlock
+                SpeakOpponent();
+                handled = true;
+            }
+            return IntPtr.Zero;
+        }
+
+        private void SpeakOpponent()
+        {
+            if (_voice == null) return;
+
+            try
+            {
+                var health = GetOpponentHealth();
+                var text = health == null || Core.Game.IsInMenu
+                    ? "Nenhuma partida em andamento."
+                    : $"Vida do oponente: {health}. Cartas no deck: {Core.Game.Opponent.DeckCount}.";
+
+                _voice.SpeakAsyncCancelAll();
+                _voice.SpeakAsync(text);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[LowVisioHelperPlugin] Speak error: {ex.Message}");
+            }
+        }
+
+        // Vida atual (já descontado o dano) mais armadura.
+        private int? GetOpponentHealth()
+        {
+            var hero = Core.Game?.Opponent?.Board?.FirstOrDefault(x => x?.IsHero == true);
+            if (hero == null) return null;
+
+            return hero.GetTag(GameTag.HEALTH) - hero.GetTag(GameTag.DAMAGE) + hero.GetTag(GameTag.ARMOR);
+        }
+
+        // ---------- Círculos: deck do oponente, seu deck, vida do oponente ----------
+
+        private void CreateCircles()
+        {
+            foreach (var color in new[] { Brushes.Gold, Brushes.Gold, Brushes.Red })
+            {
+                var text = new TextBlock
                 {
-                    Text = text,
                     Foreground = Brushes.White,
                     FontSize = 26,
                     FontWeight = FontWeights.Bold,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
                     TextAlignment = TextAlignment.Center
-                }
-            };
+                };
+                var circle = new Border
+                {
+                    Width = 32,
+                    Height = 32,
+                    Background = color,
+                    CornerRadius = new CornerRadius(14),
+                    BorderBrush = Brushes.Black,
+                    BorderThickness = new Thickness(1),
+                    Child = text,
+                    Visibility = Visibility.Hidden
+                };
+                _circleTexts.Add(text);
+                _circles.Add(circle);
+                Core.OverlayCanvas.Children.Add(circle);
+            }
         }
 
-        public void OnButtonPress()
+        private void UpdateCircles()
         {
-            
+            var health = GetOpponentHealth();
+            if (health == null || _circles.Count == 0)
+            {
+                SetCirclesVisibility(Visibility.Hidden);
+                return;
+            }
+
+            var values = new[] { Core.Game.Opponent.DeckCount, Core.Game.Player.DeckCount, health.Value };
+
+            double totalWidth = values.Length * CircleWidth + (values.Length - 1) * (CircleSpacing - CircleWidth);
+            double startX = (Core.OverlayWindow.Width - totalWidth) / 2;
+            double top = Core.OverlayWindow.Height - 500;
+
+            for (int i = 0; i < values.Length; i++)
+            {
+                _circleTexts[i].Text = values[i].ToString();
+                _circles[i].Visibility = Visibility.Visible;
+                Canvas.SetLeft(_circles[i], startX + i * CircleSpacing);
+                Canvas.SetTop(_circles[i], top);
+            }
+        }
+
+        // ---------- Card count ----------
+
+        private void CreateCardPanel()
+        {
+            _cardRow = new StackPanel { Orientation = Orientation.Horizontal };
+            _cardPanel = new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(220, 16, 16, 20)),
+                BorderBrush = Brushes.Gold,
+                BorderThickness = new Thickness(2),
+                CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(8),
+                Child = _cardRow,
+                Visibility = Visibility.Hidden,
+                IsHitTestVisible = false
+            };
+            Core.OverlayCanvas.Children.Add(_cardPanel);
+        }
+
+        private CardSlot CreateCardSlot(int position)
+        {
+            var marker = new CardMarker();
+            var scaled = new Grid { LayoutTransform = new ScaleTransform(CardScale, CardScale) };
+            scaled.Children.Add(marker);
+
+            var root = new StackPanel { Margin = new Thickness(5, 0, 5, 0) };
+            root.Children.Add(scaled);
+            // Posição da carta na mão, da esquerda para a direita.
+            root.Children.Add(new TextBlock
+            {
+                Text = position.ToString(),
+                Foreground = Brushes.White,
+                FontSize = 22,
+                FontWeight = FontWeights.Bold,
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+
+            _cardRow.Children.Add(root);
+            return new CardSlot { Root = root, Marker = marker };
+        }
+
+        private void UpdateCardPanel()
+        {
+            if (_cardPanel == null) return;
+
+            var originals = GetCardMarks(Core.OverlayWindow);
+            if (originals == null)
+            {
+                _cardPanel.Visibility = Visibility.Hidden;
+                return;
+            }
+
+            while (_cardSlots.Count < originals.Count)
+                _cardSlots.Add(CreateCardSlot(_cardSlots.Count + 1));
+
+            var anyVisible = false;
+            for (int i = 0; i < _cardSlots.Count; i++)
+            {
+                var visible = i < originals.Count && originals[i].Visibility == Visibility.Visible;
+                _cardSlots[i].Root.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+                if (!visible) continue;
+
+                CopyCardMark(originals[i], _cardSlots[i].Marker);
+                anyVisible = true;
+            }
+
+            _cardPanel.Visibility = anyVisible ? Visibility.Visible : Visibility.Hidden;
+            if (!anyVisible) return;
+
+            _cardPanel.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Canvas.SetLeft(_cardPanel, (Core.OverlayWindow.Width - _cardPanel.DesiredSize.Width) / 2);
+            Canvas.SetTop(_cardPanel, (Core.OverlayWindow.Height / 2 - 17) * 0.7);
+        }
+
+        private static List<CardMarker> GetCardMarks(OverlayWindow overlay)
+        {
+            var field = overlay.GetType().GetField("_cardMarks",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            return field?.GetValue(overlay) as List<CardMarker>;
+        }
+
+        private static void CopyCardMark(CardMarker original, CardMarker copy)
+        {
+            copy.Width = original.Width;
+            copy.Height = original.Height;
+            copy.Background = original.Background;
+            copy.BorderBrush = original.BorderBrush;
+            copy.BorderThickness = original.BorderThickness;
+            copy.Opacity = original.Opacity;
+            copy.Icon = original.Icon;
+            copy.SourceCardBitmap = original.SourceCardBitmap;
+            copy.CostReductionVisibility = original.CostReductionVisibility;
+            copy.CostReduction = original.CostReduction;
+            copy.ScaleTransform = original.ScaleTransform;
+            copy.ZonePosition = original.ZonePosition;
+            copy.CardAge = original.CardAge;
+        }
+
+        // ---------- Geral ----------
+
+        private void HideAll()
+        {
+            SetCirclesVisibility(Visibility.Hidden);
+            if (_cardPanel != null)
+                _cardPanel.Visibility = Visibility.Hidden;
+        }
+
+        private void SetCirclesVisibility(Visibility visibility)
+        {
+            foreach (var circle in _circles)
+                circle.Visibility = visibility;
         }
     }
-} 
+}

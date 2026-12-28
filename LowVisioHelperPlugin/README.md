@@ -68,6 +68,12 @@ An advanced plugin for Hearthstone Deck Tracker that provides multiple layout op
    - Custom: Uses custom offset positioning
 4. **Click "Toggle Positioning"** to enable/disable
 
+## Voice readout
+
+Press **F8** during a match to hear the opponent's health (including armor) and the number of cards left in their deck. It uses the Windows built-in voice (pt-BR if installed).
+
+Note: official HDT releases stopped loading plugins on November 30th, 2026. This plugin needs a build of HDT that still supports them.
+
 ## How It Works
 
 The plugin:
